@@ -590,6 +590,116 @@ err_check_inputs = function(targets,areas,xmat,betas,
 
 
 # Downscaling functions ------
+# downscale (retrieved by running 'downscale' after loading downscalr pkg)
+
+downscale <- function (targets, start.areas, xmat = NULL, betas = NULL, areas.update.fun = areas.sum_to,
+          xmat.coltypes = NULL, xmat.proj = NULL, xmat.dyn.fun = xmat.sum_to,
+          priors = NULL, restrictions = NULL, options = downscale_control())
+{
+  lu.from = value = proj = ks = dyn = lu.to = NULL
+  err.txt = options$err.txt
+  targets = complete_targets(targets)
+  start.areas = complete_areas(start.areas)
+  if (is.null(xmat)) {
+    xmat = data.frame(ns = unique(start.areas$ns), ks = PLCHOLD_K,
+                      value = 0)
+  }
+  xmat = complete_xmat(xmat)
+  if (is.null(betas)) {
+    betas = data.frame(lu.from = paste0(PLCHOLD_LU, 1), lu.to = paste0(PLCHOLD_LU,
+                                                                       2), ks = unique(xmat$ks), value = 0)
+  }
+  betas = complete_betas(betas)
+  complete_xmat.coltypes = complete_xmat.coltypes(xmat.coltypes,
+                                                  xmat)
+  if (!is.null(priors)) {
+    priors = complete_priors(priors, xmat)
+  }
+  if (!is.null(restrictions)) {
+    restrictions = complete_restrictions(restrictions, xmat)
+  }
+  if (!is.null(xmat.proj)) {
+    xmat.proj = complete_xmat.proj(xmat.proj)
+  }
+  err_check_inputs(targets, start.areas, xmat, betas, areas.update.fun,
+                   xmat.coltypes, xmat.proj, xmat.dyn.fun, priors, restrictions,
+                   err.txt)
+  if (!all(unique(start.areas$lu.from) %in% unique(targets$lu.from))) {
+    missing_luc = unique(start.areas$lu.from)[!unique(start.areas$lu.from) %in%
+                                                unique(targets$lu.from)]
+    missing_luc = dplyr::filter(start.areas, lu.from %in%
+                                  missing_luc) %>% mutate(lu.to = lu.from)
+  }
+  else {
+    missing_luc = NULL
+  }
+  if (any(xmat.coltypes$value == "projected")) {
+    proj.colnames = filter(xmat.coltypes, .data$value ==
+                             "projected")$ks
+  }
+  if (any(xmat.coltypes$value == "dynamic")) {
+    dyn.colnames = filter(xmat.coltypes, .data$value == "dynamic")$ks
+  }
+  curr.areas = start.areas
+  curr.xmat = xmat
+  curr.priors = priors
+  curr.restrictions = restrictions
+  times = unique(targets$times)
+  out.solver <- list()
+  for (curr.time in times) {
+    curr.targets = filter(targets, times == curr.time) %>%
+      dplyr::select(-times)
+    if (options$solve_fun == "solve_biascorr") {
+      curr.options = options
+      curr.options$err.txt = paste0(curr.time, " ", curr.options$err.txt)
+      res = solve_biascorr.mnl(targets = curr.targets,
+                               areas = curr.areas, xmat = curr.xmat, betas = betas,
+                               priors = curr.priors, restrictions = curr.restrictions,
+                               options = curr.options)
+      out.solver[[as.character(curr.time)]] = res$out.solver
+    }
+    if (!is.null(missing_luc)) {
+      res$out.res = res$out.res %>% bind_rows(missing_luc)
+    }
+    curr.areas = areas.update.fun(res, curr.areas, priors,
+                                  xmat.proj)
+    if (any(xmat.coltypes$value == "projected")) {
+      xmat = xmat %>% left_join(dplyr::filter(xmat.proj,
+                                              times == curr.time) %>% dplyr::select(-times) %>%
+                                  rename(proj = "value") %>% mutate(ns = as.character(.data$ns)),
+                                by = c("ks", "ns"))
+      xmat = xmat %>% mutate(value = ifelse(!is.na(.data$proj),
+                                            .data$proj, value)) %>% dplyr::select(-proj)
+    }
+    if (any(xmat.coltypes$value == "dynamic")) {
+      tmp.proj = xmat.dyn.fun(res, curr.areas, priors,
+                              xmat, xmat.proj)
+      xmat = xmat %>% left_join(tmp.proj %>% rename(dyn = "value") %>%
+                                  filter(ks %in% xmat.coltypes$ks[xmat.coltypes$value ==
+                                                                    "dynamic"]), by = c("ks", "ns"))
+      xmat = xmat %>% mutate(value = ifelse(!is.na(.data$dyn),
+                                            .data$dyn, value)) %>% dplyr::select(-dyn)
+    }
+    res.agg = data.frame(times = curr.time, res$out.res)
+    if (curr.time == times[1]) {
+      out.res <- res.agg
+    }
+    else {
+      out.res = bind_rows(out.res, res.agg)
+    }
+  }
+  if (any(out.res$times == PLCHOLD_T)) {
+    out.res = out.res %>% dplyr::select(-times)
+  }
+  if (any(out.res$lu.from == PLCHOLD_LU)) {
+    out.res = out.res %>% dplyr::select(-lu.from)
+  }
+  if (any(out.res$lu.to == PLCHOLD_LU)) {
+    out.res = out.res %>% dplyr::filter(lu.to != PLCHOLD_LU)
+  }
+  return(list(out.res = out.res, out.solver = out.solver))
+}
+
 
 # Downscale2: for overcoming the "Input values contain NA" issue from err_check_input by NA values in the times column of the priors dataframe
 # using a different complete_priors2 to replace the default complete_priors. in complete_priors2, the final complementary process includes times, so it now has a priors with full times (no NA in times)
@@ -951,7 +1061,7 @@ downscale_BII <- function (targets, start.areas, times = NULL, xmat = NULL, beta
 
     ## Yazhen: modify here for BII: add an additional BII-checking and re-downscaling loop (by adjusting BII-based priors for other LUC higher stepwise each time),  when executing downscaling for each step
     # P.S. Original: calling solve_biascorr.mnl() to DownScale for current time; each time just execute this and get results (no BII-based loop)
-   
+
     if (options$solve_fun == "solve_biascorr") {
       curr.options = options
       curr.options$err.txt = paste0(curr.time, " ", curr.options$err.txt)

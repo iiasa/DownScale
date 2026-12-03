@@ -136,6 +136,8 @@ G4M_link <- function(downscalr_res, curr.SCEN1, curr.SCEN2, curr.SCEN3){
   dat_return[[1]] <- dat1
   dat_return[[2]] <- dat_final
   dat_return[[3]] <- dat2_output_for_g4m
+  dat_return[[4]] <- dat_2000
+  dat_return[[5]] <- dat2
 
  }else{
    ##if no data in data_final, then return a null list
