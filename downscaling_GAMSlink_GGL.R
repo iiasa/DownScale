@@ -4,8 +4,7 @@
 # 1. Load packages (from /renv/) -----
 
 environment(.libPaths)$.lib.loc = c(
-  # "renv/library/R-4.0/x86_64-w64-mingw32",
-  "renv/library/R-4.2/x86_64-w64-mingw32", # YW 20251230: now use R-4.2 (as limpopo is also R-4.2) and downscalr pkg version 2023 August, which is more updated than the one in R-4.0 (= a 2022 version of downscalr)
+  "renv/library/R-4.0/x86_64-w64-mingw32",
   environment(.libPaths)$.lib.loc)
 
 require("gdxrrw")
@@ -14,9 +13,6 @@ require(dplyr)
 require(downscalr)
 require(tidyverse)
 
-print("==============Session Info====================")
-sessionInfo()
-print("==============End Session Info====================")
 
 # 2. Read downscaling parameters -----
 parameters <- readRDS("downscaling_pars.RData")
@@ -73,9 +69,6 @@ if(cluster){
 ### reg 59 mapping generated with new file create_mapping in DownScale git
 ### full.map | SimUID - ALLCOUNTRY - REGION59 - REGION(37)
 full.map <- readRDS("./source/simu_region_country.rds")
-## Note that in region37 version, as in GLOBIOM/G4M, UK should still be in EU_North instead of ROWE. So renaming the REGION(37) for UK to be in line with GLOBIOM and G4M
-full.map$REGION[full.map$ALLCOUNTRY=="UK"] = "EU_North"
-
 
 ### initial LU level, currently not directly used in DS function, but is used for checking DS result
 LANDCOVER_COMPARE_SCEN <-
@@ -138,8 +131,6 @@ grasyield <- read_table("source/data_GrasYield_X.gms")
 grasyield <-
   grasyield[, c(1, 2)] %>% `colnames<-`(c("SimUID", "grasyield"))
 grasyield$SimUID <- gsub("\\..*", "", grasyield$SimUID)
-grasyield$SimUID <- gsub("\\/24", "24", grasyield$SimUID) # Address the 1st line when reading in grasyield
-grasyield <- na.omit(grasyield)
 
 MngForest_Param <-
   rgdx.param(file.path(paste0("source/Forestparameters")), "MngForest_Param") %>%
@@ -176,6 +167,7 @@ gdp <- rgdx.param(file.path(paste0("source/gdp")), "gdp") %>%
   mutate(value = as.numeric(value),
          year = as.integer(as.character(year)))
 
+if(REGION_RESOLUTION==59){
 YLD_SSP_STAT <-
   rgdx.param(file.path(paste0(
     "input/output_landcover_", project, "_", lab
@@ -183,33 +175,67 @@ YLD_SSP_STAT <-
   setNames(c("SCEN1" , "REGION", "CROP", "year" , "value")) %>% mutate(across(everything(), as.character)) %>%
   mutate(value = as.numeric(value),
          year = as.integer(as.character(year)))
+}else{ ## for REGION_RESOLUTION==37: temporary, for REGION37 run that didn't export YLD_SSP_STAT in output.gdx
+  YLD_SSP_STAT <-
+    rgdx.param(file.path(paste0(
+      "input/output_landcover_YWupdateApr_REG37SSP1LKUP_13042025.gdx"
+    )), "YLD_SSP_STAT") %>%
+    setNames(c("SCEN1" , "REGION", "CROP", "year" , "value")) %>% mutate(across(everything(), as.character)) %>%
+    mutate(value = as.numeric(value),
+           year = as.integer(as.character(year)))
 
+}
 YLD_SSP_STAT <-
   expand.grid(SCEN1 = unique(YLD_SSP_STAT$SCEN1), year = unique(YLD_SSP_STAT$year), REGION = unique(YLD_SSP_STAT$REGION), CROP=unique(YLD_SSP_STAT$CROP)) %>% left_join(YLD_SSP_STAT) %>% mutate(value=ifelse(is.na(value),1,value))
 
 
 ## (3) init_xmat ------
 
+if(REGION_RESOLUTION==59){
+### Read in Xmat.gdx and remap SimuID to REGION59
 init_xmat <-
   rgdx.param(file.path(paste0("source/Xmat")), "xmat") %>%
   setNames(c("SimUID" , "REGION", "variable" , "value")) %>% mutate(across(everything(), as.character)) %>%
-  mutate(value = as.numeric(value))
-
-if(REGION_RESOLUTION==59){
- ### Read in Xmat.gdx and remap SimuID to REGION59
- init_xmat <-  init_xmat %>% 
-   ungroup() %>% dplyr::select(-REGION) %>% left_join(full.map %>% ungroup() %>% dplyr::select(SimUID, REGION59) %>% rename("REGION"="REGION59"))
-}else{ 
- #if(REGION_RESOLUTION==37)
- ### Read in Xmat.gdx and remap SimuID to REGION37
-  init_xmat <-  init_xmat %>% 
-    ungroup() %>% dplyr::select(-REGION) %>% left_join(full.map %>% ungroup() %>% dplyr::select(SimUID, REGION))
-  }
+  mutate(value = as.numeric(value)) %>% ungroup() %>% dplyr::select(-REGION) %>% left_join(full.map %>% ungroup() %>% dplyr::select(SimUID, REGION59) %>% rename("REGION"="REGION59"))
 
 ### Remove duplications in init_xmat
 init_xmat <- init_xmat %>%
   distinct(.keep_all = TRUE)
+}
 
+if(REGION_RESOLUTION==37){
+init_xmat <-
+  rgdx.param(file.path(paste0("source/Xmat")), "xmat") %>%
+  setNames(c("SimUID" , "REGION", "variable" , "value")) %>% mutate(across(everything(), as.character)) %>%
+  mutate(value = as.numeric(value))
+  
+### Remove duplications in init_xmat
+init_xmat_wide <- pivot_wider(init_xmat,names_from = "variable",values_from = "value")
+
+#### regional clusters with duplicated values (identified by comparing REGION30 & REGION37 mapping)
+init_xmat_g1 <- init_xmat_wide %>%
+  subset(REGION %in% c("RSAM","ArgentinaReg")) %>% arrange(SimUID, REGION)
+init_xmat_g2 <- init_xmat_wide %>%
+  subset(REGION %in% c("Former_USSR","RussiaReg","UkraineReg")) %>% arrange(SimUID, desc(REGION))
+init_xmat_g3 <- init_xmat_wide %>%
+  subset(REGION %in% c("RSEA_OPA","IndonesiaReg","MalaysiaReg")) %>% arrange(SimUID, desc(REGION))
+
+#### removing the duplicated: list duplicated ns and use subset()
+init_xmat_dupGroups <- rbind(rbind(init_xmat_g1,init_xmat_g2),init_xmat_g3)
+
+dup_ns <-  init_xmat_dupGroups %>%
+  subset(REGION %in% c("ArgentinaReg","RussiaReg","UkraineReg","IndonesiaReg","MalaysiaReg")) %>% select(SimUID) %>% as.matrix()
+
+init_xmat_wide_update <- init_xmat_wide %>%
+  subset(   !(  (SimUID %in% dup_ns) & (REGION %in% c("RSAM","Former_USSR","RSEA_OPA")) )  )
+init_xmat_update <- init_xmat_wide_update %>%
+  pivot_longer(cols=!c(SimUID,REGION), names_to = "variable", values_to = "value") %>%
+  na.omit()
+init_xmat <- init_xmat_update
+
+### END Remove duplications in init_xmat
+
+}
 
 ## (4) LUC_Fin, SRP_Suit, trans_factors, luc_downscl_coeff, AREA, Yield_Simu  ------
 LUC_Fin <-
@@ -309,13 +335,12 @@ for(scen in scenarios){
                                                   "other"="OthNatLnd",
                                                   "priforest"="PriFor",
                                                   "SRP"="PltFor",
-                                                  "mngforest"="MngFor"))
+                                                  "mngforest"="MngFor",))
 
 
   }
 
-  #YW 20251230 update: try using BTC layer for all scenarios, so that to ensure the downscaled results are the same until 2020.
-  # Further update the initial LC map: will use the updated init.areas.CSV (not the default LUC.Fin above) and further process it depending on BTC activated or not
+  ## Further update the initial LC map: will use the updated init.areas.CSV (not the default LUC.Fin above) and further process it depending on BTC activated or not
   USE_New_Initial_Map_for_BTC_compatible <- TRUE
   if(USE_New_Initial_Map_for_BTC_compatible){
     init.areas.CSV <-
@@ -329,6 +354,8 @@ for(scen in scenarios){
       distinct() %>%
       mutate(Scenario=paste0(SCEN1,"_",SCEN2,"_",SCEN3))
 
+    if(sum(grepl(pattern = paste0(curr.SCEN1,"_",curr.SCEN2,"_",curr.SCEN3),x = scenario_name_DS_wBTC$Scenario))){
+      #if the current scenario is with BTC conservation: based on init.areas.CSV and also introduce protected_priforest and protected_other
       init.areas <- init.areas.CSV %>%
         dplyr::select(!c( restored, urban))  %>%
         mutate(Forest=priforest+mngforest) %>%
@@ -341,6 +368,27 @@ for(scen in scenarios){
                                                     "priforest"="PriFor",
                                                     "SRP"="PltFor",
                                                     "mngforest"="MngFor"))
+
+    }else{
+      #if the current scenario is without BTC conservation: use the init.areas.CSV directly
+      init.areas <- init.areas.CSV %>%
+        # check.areas <- init.areas.CSV %>%
+        dplyr::select(!c( restored, urban))  %>%
+        mutate(Forest=priforest+mngforest) %>%
+        dplyr::select(!c( priforest, mngforest))  %>%
+        mutate(Forest=Forest+protected_priforest)  %>%
+        mutate(protected_priforest=0)  %>%
+        mutate(other=other+protected_other)  %>%
+        mutate(protected_other=0)  %>%
+        pivot_longer(cols = c(!SimUID), names_to = "lu.from", values_to = "value") %>%
+        mutate(value=value*0.001) %>%
+        rename(ns=SimUID) %>% mutate(lu.from=recode(lu.from,"cropland"="CrpLnd",
+                                                    "grassland"="Grass",
+                                                    "other"="OthNatLnd",
+                                                    "priforest"="PriFor",
+                                                    "SRP"="PltFor",
+                                                    "mngforest"="MngFor"))
+    } # different treatments for BTC and non-BTC scenarios
   }
 
   ### (ii) xmat -----
@@ -438,13 +486,6 @@ for(scen in scenarios){
         bind_cols(lu.to = "CrpLnd") %>% filter(lu.to != lu.from)
     )
 
-  # YW below two lines can be used in the future to complete the curr.crop_projections, when yield for specific crop-mngmnt doesn't exist for an ns in YLD_SSP_STAT, then use the country average for this crop-mngmnt for this ns. (but not implemented yet)
-  Yield_Simu_average <- Yield_Simu %>% 
-    group_by(REGION,country, CROP, mgmt_sys) %>% 
-    summarise(value_countryAve=mean(value,na.rm=TRUE)) %>% 
-    ungroup()
-  Yield_Simu0 <- Yield_Simu
-  
   curr.crop_projections = subset(AREA, REGION == rrr) %>% rename(area = value) %>%
     left_join(
       subset(Yield_Simu, REGION == rrr) %>% dplyr::select(SimUID, CROP, mgmt_sys, value) %>%
@@ -457,7 +498,7 @@ for(scen in scenarios){
         bind_rows(
           subset(YLD_SSP_STAT, REGION == rrr &
                    SCEN1 == curr.SCEN1) %>% expand(CROP, year =
-                                                             2000, value = 1) # YW this causes NA, maybe need to add 'REGION=rrr' in expand()
+                                                             2000, value = 1)
         ) %>%
         rename(shifters = value),
       by = c("CROP", "REGION")
@@ -718,7 +759,7 @@ cons_data[[2]] <- data_for_g4m
 cons_data[[3]] <- res
 cons_data[[4]] <- chck.DS.targets
 cons_data[[5]] <- chck.DS.LC
-cons_data[[6]] <- data_link_ds_g4m[[3]] ## for outputting 
+cons_data[[6]] <- data_link_ds_g4m[[3]]
 
 # saveRDS(cons_data,"gdx/output.RData")
 saveRDS(cons_data,paste0("gdx/output_",project,"_",lab,".RData")) # YW 20251030 update output naming to include project and lab
@@ -726,7 +767,47 @@ saveRDS(cons_data,paste0("gdx/output_",project,"_",lab,".RData")) # YW 20251030 
 cat("Write output finished. ------")
 
 
-# 8. Process RstLnd to RstLnd_NoAffor vs. RstLnd_YesAffor
-## This was decided not to be done in DS, but in G4M_DS_Merge (now in get_biodiversity.R).
+# 8. Process RstLnd (not used now)(it can be used as a reference for processing RstLnd in G4M_DS_to_simU_limpopo.r) -----#
+if(FALSE){
+# mapping: ns to g4m 0.5degree grids
+mapping <- readRDS(file='G4m_mapping.RData')[[1]]
+mapping <- data.frame(apply(mapping, 2, as.numeric))
+
+# mapping between: x-y-g4m_id (mapping lat-lon data to g4m 0.5degree grids)
+mapping_g4mid_xy_new <- readRDS(file="mapping_for_G4MDSlink.RData")[[1]]
+
+# maplayer_isforest_new: isForest or not at g4m 0.5degree grids
+maplayer_isforest_new <- readRDS(file="mapping_for_G4MDSlink.RData")[[2]]
+
+
+cat("==> Process RstLnd in res","\n")
+
+res0 <- res$out.res
+# res0$ns <- as.numeric(res0$ns)
+mapping$SimUID <- as.character(mapping$SimUID)
+mapping$g4m_05_id <- as.character(mapping$g4m_05_id)
+
+# 1) mapping DS result to g4mid
+res1 <- res0 %>% left_join(mapping, by=c("ns"="SimUID"))
+
+# 2) Assign RstLnd to afforestable or non-afforestable
+res2 <- res1 %>% left_join(maplayer_isforest_new) %>%
+  mutate(IsForest=ifelse(is.na(IsForest),0,IsForest)) %>%
+  mutate(lu.from=ifelse(IsForest==1,
+                        recode(lu.from,"RstLnd"="RstLnd_YesAffor"),
+                        recode(lu.from,"RstLnd"="RstLnd_NoAffor")))%>%
+  mutate(lu.to=ifelse(IsForest==1,
+                      recode(lu.to,"RstLnd"="RstLnd_YesAffor"),
+                      recode(lu.to,"RstLnd"="RstLnd_NoAffor")))
+
+# 3) Reallocate Rstlnd_YesAffor to OtherNatLnd
+
+res3 <- res2 %>%
+  mutate(lu.from=recode(lu.from,"RstLnd_YesAffor"="OthNatLnd")) %>%
+  mutate(lu.to=recode(lu.to,"RstLnd_YesAffor"="OthNatLnd")) %>%
+  # group_by(REGION,times,ns,lu.to,value,lu.from,g4m_05_id) %>% summarise(value=sum(value)) %>%
+  group_by(REGION,times,ns,lu.to,lu.from,g4m_05_id) %>% summarise(value=sum(value)) %>%
+  select(-c(g4m_05_id)) %>% ungroup()
+}
 
 
